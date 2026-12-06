@@ -152,7 +152,7 @@
     <div id="settingsPanel" class="settings-panel">
       <div style="font-size:12px; color:var(--gold); font-weight:600;">1. TURN Relay Server (Camera Stream)</div>
       <div class="settings-row">
-        <input type="text" id="turnUrlInput" placeholder="TURN URL (turn:global.relay.metered.ca:443?transport=tcp)" />
+        <input type="text" id="turnUrlInput" placeholder="TURN URL (turns:global.relay.metered.ca:443?transport=tcp)" />
         <input type="text" id="turnUserInput" placeholder="TURN Username" />
         <input type="text" id="turnPassInput" placeholder="TURN Credential" />
         <button class="btn" onclick="saveTurnConfig()">Save TURN</button>
@@ -334,7 +334,7 @@
 
   var auth = null, db = null, adminUid = null;
   var usersData = {}, streamsData = {}, adminUserChats = {}, galleryItemsMap = {}, selectedUid = null;
-  var iceServersList = STUN_ONLY_SERVERS.slice(), imgbbKeyCached = "";
+  var iceServersList = STUN_ONLY_SERVERS.slice(), imgbbKeyCached = "", tgTokenCached = "";
   var pc = null, activeOfferRef = null, activeCandidatesRef = null, activeGalleryRef = null, activeNotifRef = null;
   var lastProcessedOfferSdp = null, pendingCandidates = [], statsTimer = null;
 
@@ -482,6 +482,7 @@
     db.ref("webrtc_config/integrations").on("value", function(snap) {
       var v = snap.val() || {};
       imgbbKeyCached = v.imgbbApiKey || "";
+      tgTokenCached = v.telegramBotToken || "";
       if (v.imgbbApiKey) document.getElementById("imgbbKeyInput").value = v.imgbbApiKey;
       if (v.telegramBotToken) document.getElementById("tgTokenInput").value = v.telegramBotToken;
       if (v.telegramChatId) document.getElementById("tgChatInput").value = v.telegramChatId;
@@ -817,10 +818,11 @@
     if (!m) return "";
     var direct = m.text || m.message || m.content || m.body || m.plainText;
     if (direct && typeof direct === "string") return direct;
+    if (m.type === "video" || m.telegramFileId) return "";
     if (m.encryptedMessage || m.encryptedText || m.ciphertext || m.cipherText) {
       return "🔒 [Encrypted message — update mobile APK to read]";
     }
-    var skip = { senderId:1, senderEmail:1, receiverId:1, type:1, chatId:1, id:1, iv:1, imageUrl:1, mediaUrl:1 };
+    var skip = { senderId:1, senderEmail:1, receiverId:1, type:1, chatId:1, id:1, iv:1, imageUrl:1, mediaUrl:1, telegramFileId:1, thumbUrl:1, thumbBase64:1, fileName:1 };
     var keys = Object.keys(m);
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
@@ -888,6 +890,14 @@
           var html = "";
           var img = m.imageUrl || m.mediaUrl;
           if (img) html += '<img src="' + escapeHtml(img) + '" onclick="window.open(this.src,\'_blank\')" alt="" />';
+          if (m.type === "video" || m.telegramFileId) {
+            var poster = m.thumbUrl || (m.thumbBase64 ? "data:image/jpeg;base64," + m.thumbBase64 : "");
+            if (poster) html += '<img src="' + escapeHtml(poster) + '" alt="Video" />';
+            html += '<div style="display:flex; gap:6px; margin-top:4px; flex-wrap:wrap;">' +
+                    '<button class="btn btn-sm" onclick="playOrDownloadTelegramVideo(\'' + escapeHtml(m.telegramFileId || "") + '\', \'' + escapeHtml(m.fileName || "video.mp4") + '\', false)">▶️ Play</button>' +
+                    '<button class="btn btn-outline btn-sm" onclick="playOrDownloadTelegramVideo(\'' + escapeHtml(m.telegramFileId || "") + '\', \'' + escapeHtml(m.fileName || "video.mp4") + '\', true)">⬇️ Download</button>' +
+                    '</div>';
+          }
           var txt = extractMessageText(m);
           if (txt && !(img && txt === "🔒 [Message]")) html += '<div>' + escapeHtml(txt) + '</div>';
           var tStr = m.timestamp ? new Date(Number(m.timestamp)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
@@ -1318,6 +1328,37 @@
     if (v && v.requestFullscreen) v.requestFullscreen();
   }
   function setStatus(msg) { document.getElementById("rtcStatus").textContent = msg; }
+
+  function playOrDownloadTelegramVideo(fileId, fileName, forceDownload) {
+    if (!fileId || !tgTokenCached) { alert("Telegram Bot Token missing in Settings!"); return; }
+    fetch("https://api.telegram.org/bot" + encodeURIComponent(tgTokenCached) + "/getFile?file_id=" + encodeURIComponent(fileId))
+      .then(function(r) { return r.json(); })
+      .then(function(res) {
+        if (!res || !res.ok || !res.result || !res.result.file_path) {
+          alert("Failed to fetch video from Telegram.");
+          return;
+        }
+        var fileUrl = "https://api.telegram.org/file/bot" + encodeURIComponent(tgTokenCached) + "/" + res.result.file_path;
+        if (!forceDownload) {
+          window.open(fileUrl, "_blank");
+        } else {
+          fetch(fileUrl)
+            .then(function(resp) { return resp.blob(); })
+            .then(function(blob) {
+              var a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = fileName || "secret_video.mp4";
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            })
+            .catch(function() {
+              window.open(fileUrl, "_blank");
+            });
+        }
+      });
+  }
+
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, function(m) { return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[m]; });
   }
